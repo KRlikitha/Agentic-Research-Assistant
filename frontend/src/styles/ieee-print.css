@@ -1,0 +1,254 @@
+/* IEEE Academic Paper Preview & Print-to-PDF Styles */
+
+.ieee-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ieee-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.ieee-toolbar-info h3 {
+  margin: 0 0 4px;
+}
+
+.ieee-toolbar-info p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.ieee-toolbar-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ieee-split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+.ieee-split.editing {
+  grid-template-columns: minmax(340px, 0.95fr) 1.25fr;
+  align-items: start;
+}
+
+.ieee-editor-panel {
+  max-height: 82vh;
+  overflow-y: auto;
+}
+
+.editor-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ieee-preview-wrapper {
+  background: #cbd5e1;
+  padding: 24px;
+  border-radius: 12px;
+  overflow-x: auto;
+}
+
+/* Standard IEEE Letter sheet presentation */
+.ieee-paper-sheet {
+  background: #ffffff;
+  color: #000000;
+  width: 8.5in;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 0.72in 0.62in 0.85in;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+  font-family: 'Times New Roman', Times, Georgia, serif;
+  font-size: 10pt;
+  line-height: 1.28;
+}
+
+.ieee-header-block {
+  text-align: center;
+  margin-bottom: 18pt;
+}
+
+.ieee-title {
+  font-size: 21pt;
+  font-weight: 400;
+  line-height: 1.15;
+  margin: 0 0 12pt;
+  color: #000000;
+}
+
+.ieee-authors {
+  font-size: 10pt;
+  line-height: 1.3;
+}
+
+.ieee-author-name {
+  font-size: 11pt;
+  font-weight: 400;
+  margin-bottom: 2pt;
+}
+
+.ieee-author-affil {
+  font-style: italic;
+}
+
+.ieee-author-email {
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 9pt;
+  margin-top: 2pt;
+}
+
+.ieee-two-columns {
+  column-count: 2;
+  column-gap: 0.24in;
+  text-align: justify;
+}
+
+.ieee-abstract-block {
+  font-size: 9pt;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-bottom: 10pt;
+}
+
+.ieee-abstract-block p {
+  margin: 0 0 6pt;
+}
+
+.ieee-keywords {
+  font-weight: 700;
+}
+
+.ieee-section {
+  margin-bottom: 10pt;
+}
+
+.ieee-section-heading {
+  font-size: 10pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  text-align: center;
+  margin: 10pt 0 5pt;
+  letter-spacing: 0.03em;
+  break-after: avoid;
+}
+
+.ieee-paragraph {
+  margin: 0 0 6pt;
+  text-indent: 1em;
+  orphans: 3;
+  widows: 3;
+}
+
+.ieee-section-heading + .ieee-paragraph {
+  text-indent: 0;
+}
+
+.ieee-table-figure {
+  margin: 10pt 0;
+  break-inside: avoid;
+}
+
+.ieee-table-caption {
+  font-size: 8pt;
+  text-align: center;
+  margin-bottom: 4pt;
+  font-weight: 600;
+}
+
+.ieee-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 7.5pt;
+  text-align: left;
+}
+
+.ieee-table th,
+.ieee-table td {
+  border-top: 1px solid #000000;
+  border-bottom: 1px solid #000000;
+  padding: 3pt 4pt;
+  vertical-align: top;
+}
+
+.ieee-table th {
+  font-weight: 700;
+}
+
+.ieee-references-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 8pt;
+  line-height: 1.25;
+  text-align: left;
+}
+
+.ieee-references-list li {
+  margin-bottom: 4pt;
+  word-break: break-word;
+  break-inside: avoid;
+}
+
+@media (max-width: 960px) {
+  .ieee-split.editing {
+    grid-template-columns: 1fr;
+  }
+
+  .ieee-two-columns {
+    column-count: 1;
+  }
+
+  .ieee-preview-wrapper {
+    padding: 12px;
+  }
+
+  .ieee-paper-sheet {
+    padding: 20px;
+  }
+}
+
+/* Native browser Print-to-PDF layout */
+@page {
+  size: letter portrait;
+  margin: 0.65in 0.6in 0.75in;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .main-container,
+  .ieee-preview-wrapper {
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    max-width: none !important;
+  }
+
+  .ieee-paper-sheet {
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .ieee-two-columns {
+    column-count: 2 !important;
+    column-gap: 0.24in !important;
+  }
+}
