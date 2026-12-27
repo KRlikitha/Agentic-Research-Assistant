@@ -306,10 +306,18 @@ async def test_langgraph_workflow_uses_reduced_max_tokens_and_handles_429_with_r
         }
     )
 
-    # All 4 specialized agents stayed at 350 max_tokens (4 iter-1 + 1 retry + 1 iter-2 follow-up = 6 calls)
-    agent_tokens = [tok for label, tok in recorded_max_tokens if "Research Agent" in label or "Analysis Agent" in label]
-    assert len(agent_tokens) == 6
-    assert all(tok == 350 for tok in agent_tokens)
+    # Specialized agents use conservative per-agent budgets (350 for background/technical, 450 for literature/analysis)
+    agent_token_pairs = [
+        (label, tok)
+        for label, tok in recorded_max_tokens
+        if "Research Agent" in label or "Analysis Agent" in label
+    ]
+    assert len(agent_token_pairs) == 6
+    for label, tok in agent_token_pairs:
+        if "Literature Research Agent" in label or "Analysis Agent" in label:
+            assert tok == 450
+        else:
+            assert tok == 350
     # Concurrent Groq calls serialized to 1
     assert max_concurrent == 1
     # 429 retry respected retry-after (9s + 0.5s buffer)

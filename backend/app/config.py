@@ -40,10 +40,14 @@ class Settings(BaseSettings):
     llm_request_timeout_seconds: int = 60
     llm_temperature: float = 0.2
 
-    # Output token budgets (individual agent calls default to 350 tokens)
+    # Output token budgets (account for Groq TPM/OTPM limits; grant modest headroom only to denser agents)
     llm_max_output_tokens: int = 350
     llm_planner_max_tokens: Optional[int] = None
     llm_agent_max_tokens: Optional[int] = None
+    llm_agent_background_max_tokens: Optional[int] = None
+    llm_agent_literature_max_tokens: Optional[int] = 450
+    llm_agent_technical_max_tokens: Optional[int] = None
+    llm_agent_analysis_max_tokens: Optional[int] = 450
     llm_reflection_max_tokens: Optional[int] = None
     llm_gap_analysis_max_tokens: Optional[int] = None
     llm_synthesis_max_tokens: int = 600
@@ -52,6 +56,8 @@ class Settings(BaseSettings):
     # Reasoning & JSON resilience controls
     llm_reasoning_effort: Optional[str] = "none"
     llm_json_max_retries: int = 2
+    llm_truncation_retry_step_tokens: int = 150
+    llm_truncation_retry_max_tokens: int = 650
 
     # Groq concurrency, pacing, and HTTP 429 retry controls
     llm_max_concurrency: int = 1
@@ -70,6 +76,10 @@ class Settings(BaseSettings):
         overrides = {
             "planner": self.llm_planner_max_tokens,
             "agent": self.llm_agent_max_tokens,
+            "agent_background": self.llm_agent_background_max_tokens,
+            "agent_literature": self.llm_agent_literature_max_tokens,
+            "agent_technical": self.llm_agent_technical_max_tokens,
+            "agent_analysis": self.llm_agent_analysis_max_tokens,
             "reflection": self.llm_reflection_max_tokens,
             "gap_analysis": self.llm_gap_analysis_max_tokens,
             "synthesis": self.llm_synthesis_max_tokens,
@@ -78,6 +88,8 @@ class Settings(BaseSettings):
         val = overrides.get(stage)
         if val is not None and val > 0:
             return val
+        if stage.startswith("agent_") and self.llm_agent_max_tokens is not None and self.llm_agent_max_tokens > 0:
+            return self.llm_agent_max_tokens
         return max(100, self.llm_max_output_tokens)
 
     @property

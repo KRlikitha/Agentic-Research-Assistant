@@ -79,7 +79,7 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
         raise GroqAPIError("Model returned an empty response when JSON output was expected.")
 
     had_think = "<think>" in raw_text.lower()
-    cleaned = strip_thinking_tags(raw_text)
+    cleaned = strip_thinking_tags(raw_text).lstrip("\ufeff").strip()
     if not cleaned:
         detail = (
             "Model spent output tokens inside an unclosed <think> block before producing JSON."
@@ -115,7 +115,7 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
     if decoded is not None:
         return decoded
 
-    # 4. Distinguish malformed JSON (has '{') from completely missing JSON
+    # 4. Distinguish malformed/truncated JSON (has '{') from completely missing JSON
     preview = cleaned[:260].replace("\n", " ")
     if "{" in cleaned:
         raise GroqAPIError(
@@ -127,6 +127,35 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
         "Model response did not contain a valid JSON object.",
         details=f"Response preview: {preview}",
     )
+
+
+def _is_truncation_failure(reason: str, finish_reason: Optional[str]) -> bool:
+    """Detect whether a JSON generation failure resulted from hitting completion token limits."""
+    if finish_reason == "length":
+        return True
+    lower = (reason or "").lower()
+    return any(
+        marker in lower
+        for marker in (
+            "max completion tokens",
+            "max_tokens",
+            "truncated json",
+            "unclosed <think>",
+        )
+    )
+
+
+def _shorten_prompt_for_retry(user_prompt: str, max_chars: int) -> str:
+    """Shorten a user prompt on a clean boundary for truncation retries."""
+    text = (user_prompt or "").strip()
+    if len(text) <= max_chars:
+        return text
+    cutoff = text.rfind("\n", 0, max_chars)
+    if cutoff < int(max_chars * 0.5):
+        cutoff = text.rfind(" ", 0, max_chars)
+    if cutoff < int(max_chars * 0.5):
+        cutoff = max_chars
+    return text[:cutoff].rstrip() + "\n..."
 
 
 def validate_json_schema(
@@ -585,6 +614,28 @@ class GroqLLMClient:
 
         return strip_thinking_tags(choices[0].message.content)
 
+    def _next_truncation_max_tokens(self, current_max_tokens: int, stage_label: str) -> int:
+        """Compute a bounded token-budget increase on truncation retry within Groq limits."""
+        step = max(50, int(getattr(self.settings, "llm_truncation_retry_step_tokens", 150) or 150))
+        base_cap = max(
+            current_max_tokens,
+            int(getattr(self.settings, "llm_truncation_retry_max_tokens", 650) or 650),
+        )
+        stage_lower = (stage_label or "").lower()
+        if "ieee" in stage_lower:
+            stage_cap = max(base_cap, 1150)
+        elif "synth" in stage_lower:
+            stage_cap = max(base_cap, 900)
+        else:
+            stage_cap = base_cap
+
+        candidate = min(current_max_tokens + step, stage_cap)
+        if self._detected_otpm_limit and self._detected_otpm_limit > 0:
+            candidate = min(candidate, max(100, self._detected_otpm_limit))
+        return max(current_max_tokens, candidate) if (
+            not self._detected_otpm_limit or current_max_tokens <= self._detected_otpm_limit
+        ) else candidate
+
     async def complete_json(
         self,
         system_prompt: str,
@@ -594,6 +645,7 @@ class GroqLLMClient:
         required_keys: Optional[Sequence[str]] = None,
         schema_validator: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
         stage_name: Optional[str] = None,
+        compact_user_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Request structured JSON output via Groq with schema validation and corrective retries."""
         temp = self.settings.llm_temperature if temperature is None else temperature
@@ -610,15 +662,17 @@ class GroqLLMClient:
         )
 
         active_user_prompt = user_prompt
+        attempt_max_tokens = effective_max_tokens
         last_error: Optional[Exception] = None
 
         for json_attempt in range(max_json_retries + 1):
+            call_finish_reason: Optional[str] = None
             try:
-                raw_text, finish_reason = await self._invoke_json_or_text(
+                raw_text, call_finish_reason = await self._invoke_json_or_text(
                     strict_system=strict_system,
                     user_prompt=active_user_prompt,
                     temperature=temp,
-                    max_tokens=effective_max_tokens,
+                    max_tokens=attempt_max_tokens,
                     stage_name=stage_label,
                 )
                 parsed = extract_json_object(raw_text)
@@ -631,7 +685,7 @@ class GroqLLMClient:
                     raise _JsonValidationFailure(
                         reason=val_err,
                         raw_preview=raw_text[:200],
-                        finish_reason=finish_reason,
+                        finish_reason=call_finish_reason,
                     )
                 return parsed
             except _JsonValidationFailure as exc:
@@ -643,11 +697,17 @@ class GroqLLMClient:
                 preview = exc.raw_preview
                 finish_r = exc.finish_reason
             except GroqAPIError as exc:
-                # Only retry JSON parsing / empty / json_validate_failed errors, not connection or 429 exhaustion
-                msg_lower = exc.message.lower()
+                # Only retry JSON parsing / empty / truncation / json_validate_failed errors, not connection or 429 exhaustion
+                msg_lower = f"{exc.message} {exc.details or ''}".lower()
                 is_json_issue = any(
                     marker in msg_lower
-                    for marker in ("valid json", "empty", "parse structured json", "json_validate_failed")
+                    for marker in (
+                        "valid json",
+                        "empty",
+                        "parse structured json",
+                        "json_validate_failed",
+                        "truncated json",
+                    )
                 )
                 if not is_json_issue:
                     raise
@@ -657,25 +717,58 @@ class GroqLLMClient:
                 )
                 err_reason = f"{exc.message} ({exc.details or ''})".strip()
                 preview = (exc.details or "")[:200]
-                finish_r = None
+                finish_r = call_finish_reason
 
             if json_attempt < max_json_retries:
-                logger.warning(
-                    "[%s] Malformed/invalid JSON on attempt %d/%d (finish_reason=%s): %s | Preview: %s. Retrying with corrective prompt.",
-                    stage_label,
-                    json_attempt + 1,
-                    max_json_retries + 1,
-                    finish_r,
-                    err_reason,
-                    preview.replace("\n", " "),
-                )
+                is_truncated = _is_truncation_failure(err_reason, finish_r)
                 keys_hint = f" Required keys: {', '.join(required_keys)}." if required_keys else ""
-                active_user_prompt = (
-                    f"{user_prompt}\n\n"
-                    f"CORRECTION REQUIRED: Your previous output was invalid ({err_reason[:160]}). "
-                    f"Return ONLY a single compact, valid JSON object.{keys_hint} "
-                    f"Keep values concise so the entire JSON object closes cleanly within {effective_max_tokens} tokens."
-                )
+                if is_truncated:
+                    next_max_tokens = self._next_truncation_max_tokens(attempt_max_tokens, stage_label)
+                    base_prompt = (
+                        compact_user_prompt
+                        if compact_user_prompt is not None
+                        else _shorten_prompt_for_retry(
+                            user_prompt,
+                            max_chars=max(400, int(len(user_prompt) * 0.6)),
+                        )
+                    )
+                    logger.warning(
+                        "[%s] Truncated JSON on attempt %d/%d (finish_reason=%s, max_tokens=%d->%d, prompt_chars=%d->%d): %s | Preview: %s. Retrying with shorter corrective prompt.",
+                        stage_label,
+                        json_attempt + 1,
+                        max_json_retries + 1,
+                        finish_r,
+                        attempt_max_tokens,
+                        next_max_tokens,
+                        len(active_user_prompt),
+                        len(base_prompt),
+                        err_reason,
+                        preview.replace("\n", " "),
+                    )
+                    attempt_max_tokens = next_max_tokens
+                    active_user_prompt = (
+                        f"{base_prompt}\n\n"
+                        f"CORRECTION REQUIRED: Previous output was truncated ({err_reason[:120]}). "
+                        f"Return ONLY a single-line minified valid JSON object with no indentation.{keys_hint} "
+                        f"Keep values concise so the JSON object closes cleanly within {attempt_max_tokens} tokens."
+                    )
+                else:
+                    logger.warning(
+                        "[%s] Malformed/invalid JSON on attempt %d/%d (finish_reason=%s, max_tokens=%d): %s | Preview: %s. Retrying with corrective prompt.",
+                        stage_label,
+                        json_attempt + 1,
+                        max_json_retries + 1,
+                        finish_r,
+                        attempt_max_tokens,
+                        err_reason,
+                        preview.replace("\n", " "),
+                    )
+                    active_user_prompt = (
+                        f"{user_prompt}\n\n"
+                        f"CORRECTION REQUIRED: Your previous output was invalid ({err_reason[:160]}). "
+                        f"Return ONLY a single compact, valid JSON object.{keys_hint} "
+                        f"Keep values concise so the entire JSON object closes cleanly within {attempt_max_tokens} tokens."
+                    )
 
         assert last_error is not None
         logger.error("[%s] JSON generation failed after %d attempt(s): %s", stage_label, max_json_retries + 1, last_error.message)
@@ -730,10 +823,15 @@ class GroqLLMClient:
                         err_obj = body.get("error")
                         if isinstance(err_obj, dict):
                             failed_gen = str(err_obj.get("failed_generation") or "")
+                    failed_stripped = failed_gen.strip()
+                    looks_truncated = (
+                        "max completion tokens" in (failed_gen + err_msg).lower()
+                        or (failed_stripped.startswith("{") and not failed_stripped.endswith("}"))
+                    )
                     raise _JsonValidationFailure(
                         reason=f"Groq json_validate_failed: {failed_gen or err_msg}",
                         raw_preview=failed_gen[:200],
-                        finish_reason="length" if "max completion tokens" in (failed_gen + err_msg).lower() else None,
+                        finish_reason="length" if looks_truncated else None,
                     ) from exc
 
                 # Model/endpoint rejects response_format=json_object entirely -> fall back to text mode
